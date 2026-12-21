@@ -20,10 +20,12 @@ public final class CommandHandler {
 
     private final OllamaClient client;
     private final SessionManager sessions;
+    private final WebClient web_client;
 
     public CommandHandler(OllamaClient client, SessionManager sessions) {
         this.client = client;
         this.sessions = sessions;
+        this.web_client = new WebClient();
     }
 
     public boolean is_command(String line) {
@@ -177,6 +179,37 @@ public final class CommandHandler {
             case "/memory" -> {
                 return new Result(Action.CONTINUE, memory_info(), null);
             }
+            case "/fetch" -> {
+                if (arg.isEmpty()) {
+                    return new Result(Action.CONTINUE, "Usage: /fetch <url>\n       /fetch <url> <method>   (GET or POST)", null);
+                }
+                String[] url_parts = arg.split("\\s+", 2);
+                String url = url_parts[0];
+                String method = url_parts.length > 1 ? url_parts[1].toUpperCase() : "GET";
+                try {
+                    WebClient.Response response;
+                    if ("POST".equals(method)) {
+                        response = web_client.post_json(url, "{}");
+                    } else {
+                        response = web_client.get(url);
+                    }
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("HTTP ").append(response.status_code()).append("\n");
+                    response.headers().forEach((key, value) -> {
+                        sb.append(key).append(": ").append(value).append("\n");
+                    });
+                    sb.append("\n");
+                    String body = response.body();
+                    if (body.length() > 4000) {
+                        sb.append(body.substring(0, 4000)).append("\n... [truncated, ").append(body.length() - 4000).append(" more bytes]");
+                    } else {
+                        sb.append(body);
+                    }
+                    return new Result(Action.CONTINUE, sb.toString(), null);
+                } catch (Exception e) {
+                    return new Result(Action.CONTINUE, "Internet access error: " + e.getMessage(), null);
+                }
+            }
             case "/trim" -> {
                 int dropped = sessions.trim_active_context();
                 try { sessions.save_active(); } catch (IOException ignored) { }
@@ -212,6 +245,7 @@ public final class CommandHandler {
                   /context <max_chars> [keep_recent]  Set context window (RAM bound)
                   /memory            Show memory/session footprint
                   /trim              Manually trim old messages to fit context
+                  /fetch <url>       Fetch any URL via HTTP GET/POST (internet access)
                 Exit:
                   /exit, /quit, /q   Exit the CLI
                 """.stripIndent();
