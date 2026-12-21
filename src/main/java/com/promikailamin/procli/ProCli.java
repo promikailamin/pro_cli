@@ -93,33 +93,82 @@ public final class ProCli {
 
     private void run_with_console() throws Exception {
         Console console = System.console();
+        StringBuilder pending = new StringBuilder();
         while (true) {
             String line = console.readLine(ANSI_USER + "you> " + ANSI_RESET);
             if (line == null) { // Ctrl-D
+                if (pending.length() > 0) {
+                    CommandHandler.Result r = handle_input(pending.toString().trim());
+                    print_system(r.message());
+                }
                 System.out.println();
                 break;
             }
             String trimmed = line.trim();
-            if (trimmed.isEmpty()) continue;
 
-            CommandHandler.Result r = handle_input(trimmed);
-            print_system(r.message());
-            if (r.action() == CommandHandler.Action.EXIT) break;
+            // Blank line submits the accumulated multi-line message (interactive use).
+            if (trimmed.isEmpty()) {
+                if (pending.length() > 0) {
+                    CommandHandler.Result r = handle_input(pending.toString().trim());
+                    print_system(r.message());
+                    if (r.action() == CommandHandler.Action.EXIT) break;
+                    pending.setLength(0);
+                }
+                continue;
+            }
+
+            // If the line itself is a command, submit any pending message first,
+            // then run the command.
+            if (commands.is_command(trimmed)) {
+                if (pending.length() > 0) {
+                    CommandHandler.Result r = handle_input(pending.toString().trim());
+                    print_system(r.message());
+                    pending.setLength(0);
+                }
+                CommandHandler.Result r = commands.execute(trimmed);
+                print_system(r.message());
+                if (r.action() == CommandHandler.Action.EXIT) break;
+                continue;
+            }
+
+            // Accumulate multi-line input.
+            if (pending.length() > 0) pending.append('\n');
+            pending.append(line);
         }
     }
 
     private void run_with_scanner() throws Exception {
         try (Scanner scanner = new Scanner(System.in)) {
+            StringBuilder pending = new StringBuilder();
             while (true) {
                 System.out.print(ANSI_USER + "you> " + ANSI_RESET);
                 if (!scanner.hasNextLine()) break;
                 String line = scanner.nextLine();
                 String trimmed = line.trim();
-                if (trimmed.isEmpty()) continue;
 
-                CommandHandler.Result r = handle_input(trimmed);
+                if (commands.is_command(trimmed)) {
+                    // Submit any accumulated message before running the command.
+                    if (pending.length() > 0) {
+                        CommandHandler.Result r = handle_input(pending.toString().trim());
+                        print_system(r.message());
+                        pending.setLength(0);
+                        if (r.action() == CommandHandler.Action.EXIT) break;
+                    }
+                    CommandHandler.Result r = commands.execute(trimmed);
+                    print_system(r.message());
+                    if (r.action() == CommandHandler.Action.EXIT) break;
+                    continue;
+                }
+
+                // Accumulate all consecutive non-command lines into one message
+                // (blank lines inside code are preserved).
+                if (pending.length() > 0) pending.append('\n');
+                pending.append(line);
+            }
+            // Flush any remaining pending message at EOF.
+            if (pending.length() > 0) {
+                CommandHandler.Result r = handle_input(pending.toString().trim());
                 print_system(r.message());
-                if (r.action() == CommandHandler.Action.EXIT) break;
             }
         }
     }
