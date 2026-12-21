@@ -1,0 +1,5 @@
+/build/
+/pro_cli.jar
+*.class
+/out/
+/target/

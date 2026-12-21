@@ -1,0 +1,184 @@
+package com.promikailamin.procli;
+
+import java.io.Console;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Scanner;
+
+/**
+ * pro_cli - a pure Java agent CLI (OpenCode/Codex style) with session,
+ * context-window, and RAM management.
+ *
+ * Usage:
+   java -cp pro_cli.jar com.promikailamin.procli.ProCli [base_url] [model] [sessions_dir]
+ *
+ * Defaults:
+   base_url   = https://tenant-fabric-identification-interviews.trycloudflare.com
+   model      = qwen2.5-coder:7b
+   sessions_dir = ~/.pro_cli/sessions
+ */
+public final class ProCli {
+
+    private static final String DEFAULT_URL =
+            "https://tenant-fabric-identification-interviews.trycloudflare.com";
+    private static final String DEFAULT_MODEL = "qwen2.5-coder:7b";
+    private static final int DEFAULT_MAX_CONTEXT_CHARS = 40000; // ~10k tokens budget
+    private static final int DEFAULT_KEEP_RECENT = 20;
+
+    private static final String ANSI_RESET = "\u001B[0m";
+    private static final String ANSI_USER = "\u001B[1;32m";     // bold green
+    private static final String ANSI_ASSISTANT = "\u001B[1;36m"; // bold cyan
+    private static final String ANSI_SYSTEM = "\u001B[1;33m";    // bold yellow
+    private static final String ANSI_ERROR = "\u001B[1;31m";     // bold red
+
+    private final OllamaClient client;
+    private final SessionManager sessions;
+    private final CommandHandler commands;
+    private final boolean use_console;
+
+    public ProCli(String base_url, String model, Path sessions_dir) throws IOException {
+        this.client = new OllamaClient(base_url, model);
+        this.sessions = new SessionManager(sessions_dir, model,
+                DEFAULT_MAX_CONTEXT_CHARS, DEFAULT_KEEP_RECENT);
+        this.commands = new CommandHandler(client, sessions);
+        this.use_console = System.console() != null;
+    }
+
+    public static void main(String[] args) throws Exception {
+        String base_url = (args.length > 0) ? args[0] : DEFAULT_URL;
+        String model = (args.length > 1) ? args[1] : DEFAULT_MODEL;
+        Path sessions_dir = (args.length > 2)
+                ? Paths.get(args[2])
+                : Paths.get(System.getProperty("user.home"), ".pro_cli", "sessions");
+
+        ProCli cli = new ProCli(base_url, model, sessions_dir);
+        cli.run();
+    }
+
+    public void run() throws Exception {
+        print_banner();
+
+        // Auto-resume default/most-recent session into memory.
+        sessions.active();
+        Session active = sessions.active();
+        print_system("Resumed session: " + active.name
+                + " (msgs=" + active.history.size()
+                + ", chars=" + active.current_chars() + ")");
+        System.out.println();
+
+        if (use_console) {
+            run_with_console();
+        } else {
+            run_with_scanner();
+        }
+
+        // Persist active session on exit (RAM bounded).
+        try {
+            sessions.close();
+            print_system("Session saved to disk.");
+        } catch (IOException e) {
+            print_system(ANSI_ERROR + "Warning: could not save session: " + e.getMessage() + ANSI_RESET);
+        }
+    }
+
+    private void print_banner() {
+        System.out.println(ANSI_SYSTEM + "=== pro_cli - pure Java agent CLI ===" + ANSI_RESET);
+        System.out.println(ANSI_SYSTEM + "Endpoint: " + client.base_url() + ANSI_RESET);
+        System.out.println(ANSI_SYSTEM + "Model:    " + client.model() + ANSI_RESET);
+        System.out.println(ANSI_SYSTEM + "Sessions: " + sessions.sessions_dir + ANSI_RESET);
+        System.out.println(ANSI_SYSTEM + "Type /help for commands, /exit to quit." + ANSI_RESET);
+        System.out.println();
+    }
+
+    private void run_with_console() throws Exception {
+        Console console = System.console();
+        while (true) {
+            String line = console.readLine(ANSI_USER + "you> " + ANSI_RESET);
+            if (line == null) { // Ctrl-D
+                System.out.println();
+                break;
+            }
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) continue;
+
+            CommandHandler.Result r = handle_input(trimmed);
+            print_system(r.message());
+            if (r.action() == CommandHandler.Action.EXIT) break;
+        }
+    }
+
+    private void run_with_scanner() throws Exception {
+        try (Scanner scanner = new Scanner(System.in)) {
+            while (true) {
+                System.out.print(ANSI_USER + "you> " + ANSI_RESET);
+                if (!scanner.hasNextLine()) break;
+                String line = scanner.nextLine();
+                String trimmed = line.trim();
+                if (trimmed.isEmpty()) continue;
+
+                CommandHandler.Result r = handle_input(trimmed);
+                print_system(r.message());
+                if (r.action() == CommandHandler.Action.EXIT) break;
+            }
+        }
+    }
+
+    /**
+     * Handle one input line. Returns the command result. For normal chat messages,
+     * enforces the context window (RAM bound) before streaming the reply, and keeps
+     * the client history and active session history in sync so messages persist.
+     */
+    private CommandHandler.Result handle_input(String trimmed) throws Exception {
+        if (commands.is_command(trimmed)) {
+            return commands.execute(trimmed);
+        }
+
+        Session active = sessions.active();
+
+        // Enforce RAM/context bound: trim oldest messages from the session history.
+        int dropped = active.trim_context();
+        if (dropped > 0) {
+            print_system(ANSI_SYSTEM + "[context trimmed " + dropped + " old message(s) to fit RAM bound]"
+                    + ANSI_RESET);
+        }
+
+        // Sync session history -> client history so the model sees the trimmed context.
+        client.clear_history();
+        for (OllamaClient.Message m : active.history) {
+            client.history().add(m);
+        }
+
+        print_system(ANSI_ASSISTANT + "assistant> " + ANSI_RESET, false);
+        String reply = client.chat(trimmed, chunk -> {
+            System.out.print(chunk);
+            System.out.flush();
+        });
+        System.out.println();
+
+        // Sync client history -> session history so new messages are persisted.
+        active.history.clear();
+        active.history.addAll(client.history());
+
+        // Persist updated session (history + trimmed context) to disk.
+        try {
+            sessions.save_active();
+        } catch (IOException e) {
+            print_system(ANSI_ERROR + "Warning: session save failed: " + e.getMessage() + ANSI_RESET);
+        }
+        return new CommandHandler.Result(CommandHandler.Action.CONTINUE, null, null);
+    }
+
+    private void print_system(String message) {
+        print_system(message, true);
+    }
+
+    private void print_system(String message, boolean new_line) {
+        if (message == null) return;
+        if (new_line) {
+            System.out.println(ANSI_SYSTEM + message + ANSI_RESET);
+        } else {
+            System.out.print(ANSI_SYSTEM + message + ANSI_RESET);
+        }
+    }
+}
