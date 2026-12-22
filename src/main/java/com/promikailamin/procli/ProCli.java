@@ -143,9 +143,22 @@ public final class ProCli {
                 continue;
             }
 
+            // A single non-command line is sent immediately. If there is already
+            // a pending multi-line message, accumulate this line into it instead
+            // (blank line above submits the accumulated message).
+            if (pending.length() == 0) {
+                try {
+                    CommandHandler.Result r = handle_input(trimmed);
+                    print_system(r.message());
+                    if (r.action() == CommandHandler.Action.EXIT) break;
+                } catch (Exception e) {
+                    print_system(ANSI_ERROR + "Error: " + error_text(e) + ANSI_RESET);
+                }
+                continue;
+            }
+
             // Accumulate multi-line input.
-            if (pending.length() > 0) pending.append('\n');
-            pending.append(line);
+            pending.append('\n').append(line);
         }
     }
 
@@ -191,15 +204,31 @@ public final class ProCli {
                     continue;
                 }
 
-                // Accumulate all consecutive non-command lines into one message
-                // (blank lines inside code are preserved).
-                if (pending.length() > 0) pending.append('\n');
-                pending.append(line);
+                // A single non-command line is sent immediately. If there is
+                // already a pending multi-line message, accumulate this line
+                // into it instead (blank line above submits the accumulated message).
+                if (pending.length() == 0) {
+                    try {
+                        CommandHandler.Result r = handle_input(trimmed);
+                        print_system(r.message());
+                        if (r.action() == CommandHandler.Action.EXIT) break;
+                    } catch (Exception e) {
+                        print_system(ANSI_ERROR + "Error: " + error_text(e) + ANSI_RESET);
+                    }
+                    continue;
+                }
+
+                // Accumulate multi-line input.
+                pending.append('\n').append(line);
             }
             // Flush any remaining pending message at EOF.
             if (pending.length() > 0) {
-                CommandHandler.Result r = handle_input(pending.toString().trim());
-                print_system(r.message());
+                try {
+                    CommandHandler.Result r = handle_input(pending.toString().trim());
+                    print_system(r.message());
+                } catch (Exception e) {
+                    print_system(ANSI_ERROR + "Error: " + error_text(e) + ANSI_RESET);
+                }
             }
         }
     }
