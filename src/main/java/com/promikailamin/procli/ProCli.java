@@ -98,8 +98,12 @@ public final class ProCli {
             String line = console.readLine(ANSI_USER + "you> " + ANSI_RESET);
             if (line == null) { // Ctrl-D
                 if (pending.length() > 0) {
-                    CommandHandler.Result r = handle_input(pending.toString().trim());
-                    print_system(r.message());
+                    try {
+                        CommandHandler.Result r = handle_input(pending.toString().trim());
+                        print_system(r.message());
+                    } catch (Exception e) {
+                        print_system(ANSI_ERROR + "Error: " + error_text(e) + ANSI_RESET);
+                    }
                 }
                 System.out.println();
                 break;
@@ -109,21 +113,29 @@ public final class ProCli {
             // Blank line submits the accumulated multi-line message (interactive use).
             if (trimmed.isEmpty()) {
                 if (pending.length() > 0) {
-                    CommandHandler.Result r = handle_input(pending.toString().trim());
-                    print_system(r.message());
-                    if (r.action() == CommandHandler.Action.EXIT) break;
+                    try {
+                        CommandHandler.Result r = handle_input(pending.toString().trim());
+                        print_system(r.message());
+                        if (r.action() == CommandHandler.Action.EXIT) break;
+                    } catch (Exception e) {
+                        print_system(ANSI_ERROR + "Error: " + error_text(e) + ANSI_RESET);
+                    }
                     pending.setLength(0);
                 }
                 continue;
             }
 
-            // If the line itself is a command, submit any pending message first,
-            // then run the command.
             if (commands.is_command(trimmed)) {
+                // Submit any pending message first, then run the command.
                 if (pending.length() > 0) {
-                    CommandHandler.Result r = handle_input(pending.toString().trim());
-                    print_system(r.message());
-                    pending.setLength(0);
+                    try {
+                        CommandHandler.Result r = handle_input(pending.toString().trim());
+                        print_system(r.message());
+                        pending.setLength(0);
+                    } catch (Exception e) {
+                        print_system(ANSI_ERROR + "Error: " + error_text(e) + ANSI_RESET);
+                        pending.setLength(0);
+                    }
                 }
                 CommandHandler.Result r = commands.execute(trimmed);
                 print_system(r.message());
@@ -149,9 +161,13 @@ public final class ProCli {
                 // Blank line submits the accumulated multi-line message (interactive use).
                 if (trimmed.isEmpty()) {
                     if (pending.length() > 0) {
-                        CommandHandler.Result r = handle_input(pending.toString().trim());
-                        print_system(r.message());
-                        if (r.action() == CommandHandler.Action.EXIT) break;
+                        try {
+                            CommandHandler.Result r = handle_input(pending.toString().trim());
+                            print_system(r.message());
+                            if (r.action() == CommandHandler.Action.EXIT) break;
+                        } catch (Exception e) {
+                            print_system(ANSI_ERROR + "Error: " + error_text(e) + ANSI_RESET);
+                        }
                         pending.setLength(0);
                     }
                     continue;
@@ -160,10 +176,14 @@ public final class ProCli {
                 if (commands.is_command(trimmed)) {
                     // Submit any accumulated message before running the command.
                     if (pending.length() > 0) {
-                        CommandHandler.Result r = handle_input(pending.toString().trim());
-                        print_system(r.message());
-                        pending.setLength(0);
-                        if (r.action() == CommandHandler.Action.EXIT) break;
+                        try {
+                            CommandHandler.Result r = handle_input(pending.toString().trim());
+                            print_system(r.message());
+                            pending.setLength(0);
+                        } catch (Exception e) {
+                            print_system(ANSI_ERROR + "Error: " + error_text(e) + ANSI_RESET);
+                            pending.setLength(0);
+                        }
                     }
                     CommandHandler.Result r = commands.execute(trimmed);
                     print_system(r.message());
@@ -240,5 +260,13 @@ public final class ProCli {
         } else {
             System.out.print(ANSI_SYSTEM + message + ANSI_RESET);
         }
+    }
+
+    private String error_text(Exception e) {
+        String msg = e.getMessage();
+        if (msg == null || msg.isBlank()) {
+            msg = e.getClass().getSimpleName();
+        }
+        return msg;
     }
 }
