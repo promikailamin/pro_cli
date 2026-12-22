@@ -7,6 +7,8 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Scanner;
 
 /**
@@ -265,9 +267,10 @@ public final class ProCli {
     }
 
     /**
-     * Handle one input line. Returns the command result. For normal chat messages,
-     * enforces the context window (RAM bound) before streaming the reply, and keeps
-     * the client history and active session history in sync so messages persist.
+     * Handle one input line. Runs an agent loop: sends the message to the LLM,
+     * and if the assistant asks to run a shell command (a line starting with `!`),
+     * executes it locally, streams the output, and feeds the result back to the LLM
+     * until no more commands are requested.
      */
     private CommandHandler.Result handle_input(String trimmed) throws Exception {
         if (commands.is_command(trimmed)) {
@@ -289,24 +292,90 @@ public final class ProCli {
             client.history().add(m);
         }
 
-        print_system(ANSI_ASSISTANT + "assistant> " + ANSI_RESET, false);
-        String reply = client.chat(trimmed, chunk -> {
-            System.out.print(chunk);
-            System.out.flush();
-        });
-        System.out.println();
+        // System hint: tell the LLM it can run shell commands via !command lines.
+        client.history().add(0, new OllamaClient.Message("system",
+            "You are a CLI agent. You can run shell commands on the user's machine by outputting "
+            + "a line starting with `!` followed by the command (e.g. `!pwd`, `!ls`). "
+            + "The CLI will execute it, stream the output, and feed the result back to you. "
+            + "Use this when the user asks you to inspect or run things on their system."));
 
-        // Sync client history -> session history so new messages are persisted.
+        // Agent loop: LLM may request shell commands via !command lines.
+        String userMessage = trimmed;
+        int maxRounds = 10; // prevent infinite loops
+        for (int round = 0; round < maxRounds; round++) {
+            print_system(ANSI_ASSISTANT + "assistant> " + ANSI_RESET, false);
+            StringBuilder replyBuf = new StringBuilder();
+            String reply = client.chat(userMessage, chunk -> {
+                System.out.print(chunk);
+                System.out.flush();
+                replyBuf.append(chunk);
+            });
+            System.out.println();
+
+            // Scan assistant response for shell commands (!command lines).
+            String cmd = extractShellCommand(replyBuf.toString());
+            if (cmd == null) {
+                // No command requested: final answer, sync history and persist.
+                active.history.clear();
+                active.history.addAll(toSessionHistory(client.history()));
+                try {
+                    sessions.save_active();
+                } catch (IOException e) {
+                    print_system(ANSI_ERROR + "Warning: session save failed: " + e.getMessage() + ANSI_RESET);
+                }
+                return new CommandHandler.Result(CommandHandler.Action.CONTINUE, null, null);
+            }
+
+            // Execute the requested shell command, stream output line by line.
+            print_system(ANSI_SYSTEM + "[running: " + cmd + "]" + ANSI_RESET);
+            String output;
+            try {
+                output = run_shell_command(cmd);
+            } catch (Exception e) {
+                output = "Error: " + error_text(e);
+            }
+
+            // Feed command output back to the LLM as a follow-up user message.
+            userMessage = "Command output:\n" + output + "\n\nBased on the above, continue or answer the user.";
+        }
+
+        // Max rounds reached: stop and persist.
         active.history.clear();
-        active.history.addAll(client.history());
-
-        // Persist updated session (history + trimmed context) to disk.
+        active.history.addAll(toSessionHistory(client.history()));
         try {
             sessions.save_active();
         } catch (IOException e) {
             print_system(ANSI_ERROR + "Warning: session save failed: " + e.getMessage() + ANSI_RESET);
         }
         return new CommandHandler.Result(CommandHandler.Action.CONTINUE, null, null);
+    }
+
+    /**
+     * Extract the first shell command from assistant text. A command is a line
+     * that starts with `!` (the rest of the line is the shell command).
+     * Returns null if no command is found.
+     */
+    private String extractShellCommand(String text) {
+        if (text == null || text.isBlank()) return null;
+        for (String line : text.split("\n", -1)) {
+            String t = line.trim();
+            if (t.startsWith("!") && t.length() > 1) {
+                return t.substring(1).trim();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Copy client history into session history, dropping system hint messages
+     * so they are not persisted to disk.
+     */
+    private List<OllamaClient.Message> toSessionHistory(List<OllamaClient.Message> history) {
+        List<OllamaClient.Message> out = new ArrayList<>();
+        for (OllamaClient.Message m : history) {
+            if (!"system".equals(m.role())) out.add(m);
+        }
+        return out;
     }
 
     private void print_system(String message) {
