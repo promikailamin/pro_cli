@@ -227,6 +227,7 @@ public final class CommandHandler {
                 pro_cli - pure Java agent CLI with sessions & context management
                 Conversation:
                   <text>             Send a message to the LLM (streamed)
+                  !<cmd>             Run a shell command locally (e.g. !pwd, !ls)
                   /help, /h          Show this help
                   /history           Show conversation history
                   /clear             Clear conversation history

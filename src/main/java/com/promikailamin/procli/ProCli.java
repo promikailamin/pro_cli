@@ -1,7 +1,10 @@
 package com.promikailamin.procli;
 
 import java.io.Console;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Scanner;
@@ -143,6 +146,20 @@ public final class ProCli {
                 continue;
             }
 
+            // Shell command: lines starting with ! are executed locally and output shown.
+            if (trimmed.startsWith("!")) {
+                String cmd = trimmed.substring(1).trim();
+                if (!cmd.isEmpty()) {
+                    try {
+                        String output = run_shell_command(cmd);
+                        print_system(output);
+                    } catch (Exception e) {
+                        print_system(ANSI_ERROR + "Error: " + error_text(e) + ANSI_RESET);
+                    }
+                }
+                continue;
+            }
+
             // A single non-command line is sent immediately. If there is already
             // a pending multi-line message, accumulate this line into it instead
             // (blank line above submits the accumulated message).
@@ -201,6 +218,20 @@ public final class ProCli {
                     CommandHandler.Result r = commands.execute(trimmed);
                     print_system(r.message());
                     if (r.action() == CommandHandler.Action.EXIT) break;
+                    continue;
+                }
+
+                // Shell command: lines starting with ! are executed locally and output shown.
+                if (trimmed.startsWith("!")) {
+                    String cmd = trimmed.substring(1).trim();
+                    if (!cmd.isEmpty()) {
+                        try {
+                            String output = run_shell_command(cmd);
+                            print_system(output);
+                        } catch (Exception e) {
+                            print_system(ANSI_ERROR + "Error: " + error_text(e) + ANSI_RESET);
+                        }
+                    }
                     continue;
                 }
 
@@ -297,5 +328,31 @@ public final class ProCli {
             msg = e.getClass().getSimpleName();
         }
         return msg;
+    }
+
+    /**
+     * Run a shell command and stream its output line by line (token by token)
+     * to stdout as it is produced. Returns the combined stdout output.
+     */
+    private String run_shell_command(String command) throws Exception {
+        ProcessBuilder pb = new ProcessBuilder("sh", "-c", command);
+        pb.redirectErrorStream(true); // merge stderr into stdout
+        Process process = pb.start();
+
+        StringBuilder output = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(process.getInputStream()))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                output.append(line).append('\n');
+                System.out.print(line);
+                System.out.println();
+                System.out.flush();
+            }
+        }
+
+        int exitCode = process.waitFor();
+        output.append("(exit code: ").append(exitCode).append(')');
+        return output.toString();
     }
 }
