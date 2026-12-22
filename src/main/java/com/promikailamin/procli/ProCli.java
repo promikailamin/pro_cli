@@ -146,6 +146,17 @@ public final class ProCli {
                 String line = scanner.nextLine();
                 String trimmed = line.trim();
 
+                // Blank line submits the accumulated multi-line message (interactive use).
+                if (trimmed.isEmpty()) {
+                    if (pending.length() > 0) {
+                        CommandHandler.Result r = handle_input(pending.toString().trim());
+                        print_system(r.message());
+                        if (r.action() == CommandHandler.Action.EXIT) break;
+                        pending.setLength(0);
+                    }
+                    continue;
+                }
+
                 if (commands.is_command(trimmed)) {
                     // Submit any accumulated message before running the command.
                     if (pending.length() > 0) {
